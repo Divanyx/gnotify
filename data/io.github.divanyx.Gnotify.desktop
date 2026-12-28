@@ -1,0 +1,20 @@
+[Desktop Entry]
+Type=Application
+Name=Gnotify
+GenericName=Spotify
+Comment=Spotify in the colors of your desktop
+Comment[de]=Spotify in den Farben deines Desktops
+Exec=gnotify %u
+Icon=io.github.divanyx.Gnotify
+Terminal=false
+Categories=GNOME;GTK;AudioVideo;Audio;Player;
+Keywords=spotify;music;musik;spicetify;
+MimeType=x-scheme-handler/spotify;
+StartupNotify=true
+StartupWMClass=spotify
+Actions=quit;
+
+[Desktop Action quit]
+Name=Quit
+Name[de]=Beenden
+Exec=gnotify --quit

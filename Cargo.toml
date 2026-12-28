@@ -1,0 +1,26 @@
+[package]
+name = "gnotify"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Spotify on a diet, with Spicetify built in and the colours of your GNOME desktop"
+
+# Stands in for the tray libraries Spotify links to; see src/tray.rs.
+[lib]
+name = "gnotify_tray"
+path = "src/tray.rs"
+crate-type = ["cdylib"]
+test = false
+doctest = false
+
+[dependencies]
+adw = { package = "libadwaita", version = "0.9", features = ["v1_6"] }
+gio = { version = "0.22", features = ["v2_80"] }
+gtk = { package = "gtk4", version = "0.11", features = ["v4_12"] }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true

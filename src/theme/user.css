@@ -1,0 +1,10 @@
+/* libadwaita's shapes and font. The colours come from colors.css. */
+:root {
+  --encore-body-font-stack: var(--gnotify-font, "Adwaita Sans"), system-ui, sans-serif !important;
+  --encore-title-font-stack: var(--gnotify-font, "Adwaita Sans"), system-ui, sans-serif !important;
+  --encore-variable-font-stack: var(--gnotify-font, "Adwaita Sans"), system-ui, sans-serif !important;
+  --font-family: var(--gnotify-font, "Adwaita Sans"), system-ui, sans-serif !important;
+}
+/* Blur is the most expensive thing a page can ask a graphics chip for. */
+*, *::before, *::after { backdrop-filter: none !important; }
+::selection { background: rgba(var(--spice-rgb-button), 0.35); }
