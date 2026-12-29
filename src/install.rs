@@ -2,10 +2,11 @@
 //!
 //! Trust: the key in data/spotify.gpg signs the release file, which holds the
 //! checksum of the package list, which holds the one of the package. Spicetify
-//! is pinned by checksum.
+//! and its Marketplace are pinned by checksum.
 
 use crate::paths::{self, THEME};
 use gio::glib;
+use std::fs::File;
 use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -18,6 +19,8 @@ const KEY: &[u8] = include_bytes!("../data/spotify.gpg");
 
 pub const SPICETIFY: &str = "2.46.7";
 const SPICETIFY_SHA: &str = "be73b8c82c445f0d5425ef6044d5d46330fb7a3413d81031225c71bba55bb3e2";
+pub const MARKETPLACE: &str = "1.0.12";
+const MARKETPLACE_SHA: &str = "43c8ccff189636cf2a8e8b5ca77e87487d22599ff8dc53b692170f92cbbb4e16";
 /// The newest Spotify this Spicetify knows; a later one waits for an update.
 const NEWEST: [u32; 3] = [1, 3, 8];
 
@@ -47,12 +50,14 @@ fn run(c: &mut Command) -> Result<String> {
 
 fn curl(url: &str, to: &Path) -> Command {
     let mut c = Command::new("curl");
-    c.args(["-fsSL", "--proto", "=https", "--proto-redir", "=https", "--retry", "3", "--connect-timeout", "20", "-o"]).arg(to).arg(url);
+    c.args(["-fsSL", "--proto", "=https", "--proto-redir", "=https", "--retry", "3", "--connect-timeout", "20",
+        // A transfer that stands still for this long counts as failed.
+        "--speed-limit", "1", "--speed-time", "20", "-o"]).arg(to).arg(url);
     c
 }
 
 fn sha256(path: &Path) -> Result<String> {
-    let mut f = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut f = File::open(path).map_err(|e| e.to_string())?;
     let mut sum = glib::Checksum::new(glib::ChecksumType::Sha256).ok_or("no SHA-256")?;
     let mut buf = vec![0; 1 << 20];
     loop {
@@ -148,6 +153,49 @@ fn fetch_spicetify(tmp: &Path) -> Result<()> {
     std::fs::rename(&out, &dir).map_err(|e| e.to_string())
 }
 
+fn marketplace_dir() -> std::path::PathBuf {
+    paths::spicetify().join("CustomApps/marketplace")
+}
+
+/// The note of which version Gnotify put there. A Marketplace without one is
+/// the user's own and stays as it is.
+fn marketplace_due(dir: &Path) -> bool {
+    !dir.exists() || std::fs::read_to_string(dir.join(".gnotify")).is_ok_and(|v| v.trim() != MARKETPLACE)
+}
+
+fn fetch_marketplace(tmp: &Path) -> Result<()> {
+    let (file, out) = (tmp.join("marketplace.zip"), tmp.join("marketplace"));
+    run(&mut curl(&format!("https://github.com/spicetify/marketplace/releases/download/v{MARKETPLACE}/marketplace.zip"), &file))?;
+    check(&file, MARKETPLACE_SHA)?;
+    std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
+    run(Command::new("bsdtar").arg("-xf").arg(&file).arg("-C").arg(&out))?;
+    std::fs::write(out.join("marketplace-dist/.gnotify"), MARKETPLACE).map_err(|e| e.to_string())
+}
+
+/// Puts the fetched Marketplace in place. Says whether it is new, and so has to
+/// be switched on: whoever switched it off later does not get it back.
+fn place_marketplace(tmp: &Path) -> Result<bool> {
+    let dir = marketplace_dir();
+    let new = !dir.exists();
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(paths::spicetify().join("CustomApps")).map_err(|e| e.to_string())?;
+    // Not a rename: settings and data may be on different disks.
+    run(Command::new("cp").arg("-r").arg(tmp.join("marketplace/marketplace-dist")).arg(&dir))?;
+    Ok(new)
+}
+
+/// Spotify works without the Marketplace, so a failure here only gets a note;
+/// the next update tries again.
+fn marketplace(tmp: &Path) -> bool {
+    if !marketplace_due(&marketplace_dir()) {
+        return false;
+    }
+    fetch_marketplace(tmp).and_then(|_| place_marketplace(tmp)).unwrap_or_else(|e| {
+        eprintln!("Marketplace: {e}");
+        false
+    })
+}
+
 /// Spicetify with its own settings and, per Spotify version, its own backup.
 pub fn spicetify(version: &str) -> Command {
     let mut c = Command::new(spicetify_dir().join("spicetify"));
@@ -155,7 +203,7 @@ pub fn spicetify(version: &str) -> Command {
     c
 }
 
-fn patch(version: &str) -> Result<()> {
+fn patch(version: &str, marketplace: bool) -> Result<()> {
     let prefs = paths::prefs();
     if !prefs.exists() {
         // Spotify fills a tenth of the disk with its cache unless told otherwise.
@@ -172,6 +220,9 @@ fn patch(version: &str) -> Result<()> {
         let _ = run(spicetify(version).arg("config"));
         run(spicetify(version).args(["config", "current_theme", THEME, "color_scheme", "Base", "inject_css", "1", "replace_colors", "1",
             "overwrite_assets", "0", "check_spicetify_update", "0", "extensions", "gnotify.js"]))?;
+    }
+    if marketplace {
+        run(spicetify(version).args(["config", "custom_apps", "marketplace"]))?;
     }
     let dir = paths::versions().join(version);
     run(spicetify(version).args(["config", "spotify_path"]).arg(&dir).arg("prefs_path").arg(&prefs))?;
@@ -204,6 +255,10 @@ fn with_backup_version(ini: &str, version: &str) -> String {
 /// Installs the current Spotify, or does nothing if it is there already.
 /// `auto` leaves a version alone that Spicetify does not know yet.
 pub fn install(auto: bool) -> Result<bool> {
+    std::fs::create_dir_all(paths::data()).map_err(|e| e.to_string())?;
+    // One at a time: closing Spotify may start one while another is running.
+    let lock = File::create(paths::data().join("installing")).map_err(|e| e.to_string())?;
+    lock.lock().map_err(|e| e.to_string())?;
     let tmp = paths::data().join("tmp");
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
@@ -217,10 +272,15 @@ fn install_in(tmp: &Path, auto: bool) -> Result<bool> {
     let p = latest(tmp)?;
     let old = paths::current();
     if old.as_ref() == Some(&p.version) && spicetify_dir().is_dir() || auto && !supported(&p.version) {
-        return Ok(false);
+        // Installations from before the Marketplace came along get it here.
+        return match old.filter(|_| spicetify_dir().is_dir() && marketplace_due(&marketplace_dir())) {
+            Some(v) => add_marketplace(tmp, &v, auto),
+            None => Ok(false),
+        };
     }
     say(0.03, paths::tr("Downloading Spicetify", "Spicetify wird geladen"));
     fetch_spicetify(tmp)?;
+    let marketplace = marketplace(tmp);
     let deb = tmp.join("spotify.deb");
     download(&p, &deb)?;
     say(0.82, paths::tr("Unpacking", "Wird entpackt"));
@@ -230,7 +290,7 @@ fn install_in(tmp: &Path, auto: bool) -> Result<bool> {
     std::fs::create_dir_all(paths::versions()).map_err(|e| e.to_string())?;
     unpack(&deb, tmp, &dir)?;
     say(0.9, paths::tr("Applying Spicetify", "Spicetify wird angewendet"));
-    if let Err(e) = patch(&p.version) {
+    if let Err(e) = patch(&p.version, marketplace) {
         // Back to the version that works.
         let _ = std::fs::remove_dir_all(&dir);
         if let Some(old) = old {
@@ -239,6 +299,35 @@ fn install_in(tmp: &Path, auto: bool) -> Result<bool> {
         return Err(e);
     }
     paths::write(&paths::data().join("current"), &p.version).map_err(|e| e.to_string())?;
+    say(1.0, paths::tr("Ready", "Fertig"));
+    Ok(true)
+}
+
+/// Held by a running Spotify, and alone by whoever changes its files.
+pub fn in_use() -> Option<File> {
+    std::fs::create_dir_all(paths::data()).ok()?;
+    File::create(paths::data().join("in-use")).ok()
+}
+
+fn add_marketplace(tmp: &Path, version: &str, auto: bool) -> Result<bool> {
+    say(0.5, paths::tr("Adding the Marketplace", "Marketplace wird hinzugefügt"));
+    fetch_marketplace(tmp)?;
+    let lock = in_use();
+    if auto && !lock.as_ref().is_some_and(|l| l.try_lock().is_ok()) {
+        return Ok(false); // Spotify was opened again; next time.
+    }
+    let new = place_marketplace(tmp)?;
+    if new {
+        run(spicetify(version).args(["config", "custom_apps", "marketplace"]))?;
+    }
+    if let Err(e) = run(spicetify(version).args(["-n", "apply"])) {
+        if new {
+            // As before, so that the next update tries again.
+            let _ = run(spicetify(version).args(["config", "custom_apps", "marketplace-"]));
+            let _ = std::fs::remove_dir_all(marketplace_dir());
+        }
+        return Err(format!("Marketplace: {e}"));
+    }
     say(1.0, paths::tr("Ready", "Fertig"));
     Ok(true)
 }
@@ -279,6 +368,19 @@ mod tests {
     fn backup_version() {
         let ini = "[Setting]\nversion = 1\n[Backup]\nversion = \nwith    = 2\n";
         assert_eq!(with_backup_version(ini, "1.3"), "[Setting]\nversion = 1\n[Backup]\nversion = 1.3\nwith    = 2\n");
+    }
+
+    #[test]
+    fn marketplace_stays_or_goes() {
+        let d = std::env::temp_dir().join(format!("gnotify-marketplace-{}", std::process::id()));
+        assert!(marketplace_due(&d));
+        std::fs::create_dir_all(&d).unwrap();
+        assert!(!marketplace_due(&d)); // the user's own
+        std::fs::write(d.join(".gnotify"), "0.1").unwrap();
+        assert!(marketplace_due(&d));
+        std::fs::write(d.join(".gnotify"), MARKETPLACE).unwrap();
+        assert!(!marketplace_due(&d));
+        let _ = std::fs::remove_dir_all(d);
     }
 
     #[test]

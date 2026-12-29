@@ -137,6 +137,8 @@ fn start(app: &gio::Application, state: &Rc<State>, arg: Option<String>) {
         let _ = spawn(&version, link.as_deref());
         return;
     }
+    // Waits while an update changes the files in place, a few seconds at most.
+    let in_use = install::in_use().inspect(|l| drop(l.lock_shared()));
     install::tidy();
     let _ = Command::new(paths::beside("gnotify-ui")).arg("theme").status();
     let child = match spawn(&version, link.as_deref()) {
@@ -147,6 +149,7 @@ fn start(app: &gio::Application, state: &Rc<State>, arg: Option<String>) {
     let (hold, state) = (app.hold(), state.clone());
     child.wait_async(gio::Cancellable::NONE, move |_| {
         state.child.borrow_mut().take();
+        drop(in_use);
         if update_due() {
             // A process of its own: opening Spotify again need not wait.
             let _ = Command::new(paths::beside("gnotify")).arg("--auto-update").stdout(std::process::Stdio::null()).spawn();
@@ -185,7 +188,7 @@ fn memory(root: &str) -> (u64, u32) {
 }
 
 fn status(state: &State) -> String {
-    let mut out = format!("spotify: {}\nspicetify: {}\n", paths::current().as_deref().unwrap_or("not installed"), install::SPICETIFY);
+    let mut out = format!("spotify: {}\nspicetify: {}, marketplace {}\n", paths::current().as_deref().unwrap_or("not installed"), install::SPICETIFY, install::MARKETPLACE);
     match state.child.borrow().as_ref().and_then(|c| c.identifier()) {
         Some(pid) => {
             let (mib, n) = memory(&pid);
@@ -229,7 +232,9 @@ fn main() -> glib::ExitCode {
                 eprintln!("gnotify: Spotify is not installed");
                 return glib::ExitCode::FAILURE;
             };
-            let ok = install::spicetify(&v).args(&args[1..]).status().is_ok_and(|s| s.success());
+            // -n: Spicetify would start Spotify itself, without the options and
+            // libraries from here.
+            let ok = install::spicetify(&v).arg("-n").args(&args[1..]).status().is_ok_and(|s| s.success());
             // "apply" writes colours without the font and the light/dark hint.
             let _ = Command::new(paths::beside("gnotify-ui")).arg("theme").status();
             return if ok { glib::ExitCode::SUCCESS } else { glib::ExitCode::FAILURE };

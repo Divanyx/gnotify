@@ -9,6 +9,8 @@ Spotify or Spicetify.
 
 - **Set up by itself.** The first start fetches Spotify from Spotify's repository, checks its
   signature, and patches it. No root, and no Spotify files in this repository.
+- **Plugins with a click.** The [Marketplace](https://github.com/spicetify/marketplace) for
+  extensions, themes and snippets is there from the start.
 - **Your colors.** Light/dark, accent, `gtk.css` and the UI font. Changes show up as soon as
   the Spotify window gets attention.
 - **Less memory.** Two processes fewer. Measured on the login page after 36 s: 434 MiB
@@ -35,8 +37,13 @@ and a Rust toolchain.
 
 All of Spicetify is there, with its files in `~/.config/gnotify/spicetify`:
 
+    gnotify --quit
     gnotify spicetify config extensions shuffle+.js
     gnotify spicetify apply
+
+A trailing minus switches something off again, for good:
+`gnotify spicetify config custom_apps marketplace-`, then `apply`. Extensions are other people's
+code and run inside your signed-in Spotify.
 
 Pick another theme with `gnotify spicetify config current_theme NAME` and Gnotify leaves its
 colors alone. More options for Spotify itself go into `~/.config/gnotify/flags.conf`, one per line.
